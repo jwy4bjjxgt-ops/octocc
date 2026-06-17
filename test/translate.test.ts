@@ -17,4 +17,206 @@ describe("anthropicToOpenAI", () => {
       { role: "user", content: "Hello" },
     ]);
   });
+
+  it("translates system prompt from string to system message", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      system: "You are a helpful assistant.",
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(result.messages[0]).toEqual({
+      role: "system",
+      content: "You are a helpful assistant.",
+    });
+    expect(result.messages[1]).toEqual({ role: "user", content: "Hello" });
+  });
+
+  it("translates system prompt from text block array", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      system: [
+        { type: "text", text: "Rule 1" },
+        { type: "text", text: "Rule 2" },
+      ],
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(result.messages[0]).toEqual({
+      role: "system",
+      content: "Rule 1\nRule 2",
+    });
+  });
+
+  it("passes through temperature and top_p", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      temperature: 0.7,
+      top_p: 0.9,
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(result.temperature).toBe(0.7);
+    expect(result.top_p).toBe(0.9);
+  });
+
+  it("translates stop_sequences to stop", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      stop_sequences: ["\n\n", "END"],
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(result.stop).toEqual(["\n\n", "END"]);
+  });
+
+  it("drops top_k (no OpenAI equivalent)", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      top_k: 50,
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect((result as Record<string, unknown>).top_k).toBeUndefined();
+  });
+
+  it("translates tools from Anthropic to OpenAI format", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      messages: [{ role: "user", content: "What is the weather?" }],
+      tools: [
+        {
+          name: "get_weather",
+          description: "Get weather for a location",
+          input_schema: {
+            type: "object",
+            properties: {
+              location: { type: "string", description: "City name" },
+            },
+            required: ["location"],
+          },
+        },
+      ],
+    });
+
+    expect(result.tools).toEqual([
+      {
+        type: "function",
+        function: {
+          name: "get_weather",
+          description: "Get weather for a location",
+          parameters: {
+            type: "object",
+            properties: {
+              location: { type: "string", description: "City name" },
+            },
+            required: ["location"],
+          },
+        },
+      },
+    ]);
+  });
+
+  it("translates tool_choice auto", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      tool_choice: { type: "auto" },
+      messages: [{ role: "user", content: "Hello" }],
+    });
+    expect(result.tool_choice).toBe("auto");
+  });
+
+  it("translates tool_choice any → required", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      tool_choice: { type: "any" },
+      messages: [{ role: "user", content: "Hello" }],
+    });
+    expect(result.tool_choice).toBe("required");
+  });
+
+  it("translates tool_choice tool → specific function", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      tool_choice: { type: "tool", name: "get_weather" },
+      messages: [{ role: "user", content: "Hello" }],
+    });
+    expect(result.tool_choice).toEqual({
+      type: "function",
+      function: { name: "get_weather" },
+    });
+  });
+
+  it("translates tool_choice none", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      tool_choice: { type: "none" },
+      messages: [{ role: "user", content: "Hello" }],
+    });
+    expect(result.tool_choice).toBe("none");
+  });
+
+  it("handles multi-turn conversation with tool_use and tool_result", () => {
+    const result = anthropicToOpenAI({
+      model: "deepseek-v4-pro",
+      max_tokens: 1024,
+      messages: [
+        { role: "user", content: "What is the weather in Paris?" },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_001",
+              name: "get_weather",
+              input: { location: "Paris" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_001",
+              content: "Sunny, 22°C",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result.messages).toEqual([
+      { role: "user", content: "What is the weather in Paris?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "toolu_001",
+            type: "function",
+            function: {
+              name: "get_weather",
+              arguments: '{"location":"Paris"}',
+            },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "toolu_001",
+        content: "Sunny, 22°C",
+      },
+    ]);
+  });
 });
