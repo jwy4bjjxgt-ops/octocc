@@ -1,0 +1,18 @@
+{
+  "name": "octoccgo",
+  "version": "0.1.0",
+  "description": "Proxy server to use OpenCode Go subscription with Anthropic-compatible clients",
+  "type": "module",
+  "bin": {
+    "octoccgo": "./src/server.ts"
+  },
+  "scripts": {
+    "start": "bun run src/server.ts",
+    "test": "bun test",
+    "test:watch": "bun test --watch"
+  },
+  "devDependencies": {
+    "@ai-sdk/anthropic": "^3.0.0",
+    "@types/bun": "latest"
+  }
+}
