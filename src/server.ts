@@ -30,7 +30,6 @@ const ALLOWED_MODELS = Object.keys(MODEL_MAP);
 
 interface ServerConfig {
   port: number;
-  apiKey: string;
   serverApiKey: string | null;
   timeoutMs: number;
   maxRetries: number;
@@ -41,7 +40,6 @@ function parseArgs(): ServerConfig {
   const args = Bun.argv.slice(2);
   const config: ServerConfig = {
     port: parseInt(process.env.OCTT_PORT ?? "9090", 10),
-    apiKey: process.env.OPENCODE_GO_API_KEY ?? "",
     serverApiKey: process.env.OCTT_SERVER_API_KEY ?? null,
     timeoutMs: parseInt(process.env.OCTT_TIMEOUT_MS ?? "120000", 10),
     maxRetries: parseInt(process.env.OCTT_MAX_RETRIES ?? "1", 10),
@@ -51,9 +49,6 @@ function parseArgs(): ServerConfig {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--port" && args[i + 1]) {
       config.port = parseInt(args[i + 1], 10);
-      i++;
-    } else if (args[i] === "--api-key" && args[i + 1]) {
-      config.apiKey = args[i + 1];
       i++;
     } else if (args[i] === "--server-api-key" && args[i + 1]) {
       config.serverApiKey = args[i + 1];
@@ -100,24 +95,25 @@ function errorResponse(type: string, message: string, status: number): Response 
 
 const config = parseArgs();
 
-if (!config.apiKey) {
-  console.error("Error: OPENCODE_GO_API_KEY environment variable or --api-key argument is required");
-  process.exit(1);
-}
-
-const client = new GoAPIClient(config.apiKey, {
+const client = new GoAPIClient("", {
   timeoutMs: config.timeoutMs,
   maxRetries: config.maxRetries,
 });
+
+function extractClientApiKey(req: Request): string | null {
+  const xApiKey = req.headers.get("x-api-key");
+  if (xApiKey) return xApiKey;
+  const auth = req.headers.get("authorization") ?? "";
+  if (auth.startsWith("Bearer ")) return auth.slice(7);
+  return null;
+}
 
 const AUTH_PREFIX = config.serverApiKey;
 
 function checkAuth(req: Request): boolean {
   if (!AUTH_PREFIX) return true;
-  const auth = req.headers.get("authorization") ?? "";
-  // Accept "Bearer <key>" or raw key
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : auth;
-  return token === AUTH_PREFIX;
+  const key = extractClientApiKey(req);
+  return key === AUTH_PREFIX;
 }
 
 const CORS_PREFLIGHT = {
@@ -173,15 +169,10 @@ Bun.serve({
       }
 
       if (url.pathname === "/health/deep") {
-        try {
-          const latency = await client.healthCheck();
-          return new Response(JSON.stringify({ status: "ok", upstream: { reachable: true, latency_ms: latency } }), { headers: CORS_JSON });
-        } catch (err) {
-          return new Response(
-            JSON.stringify({ status: "degraded", upstream: { reachable: false, error: err instanceof Error ? err.message : "unknown" } }),
-            { status: 503, headers: CORS_JSON }
-          );
-        }
+        return new Response(
+          JSON.stringify({ status: "ok", upstream: { reachable: false, reason: "Deep health check not available — no pre-configured API key" } }),
+          { headers: CORS_JSON }
+        );
       }
 
       // Model listing — no auth
@@ -253,6 +244,12 @@ Bun.serve({
         dbg("MSG_MAP", `${body.model} -> ${backendModel}`);
         body.model = backendModel;
 
+        const upstreamKey = extractClientApiKey(req);
+        if (!upstreamKey) {
+          return errorResponse("authentication_error", "Missing x-api-key header", 401);
+        }
+        dbg("MSG_AUTH", `key=${upstreamKey.slice(0, 16)}...`);
+
         const openaiReq = anthropicToOpenAI(body);
         const isStreaming = body.stream === true;
 
@@ -260,7 +257,7 @@ Bun.serve({
 
         if (isStreaming) {
           dbg("STREAM_START", `streaming for model ${body.model}`);
-          const upstreamStream = await client.chatCompletionsStream(openaiReq);
+          const upstreamStream = await client.chatCompletionsStream(openaiReq, upstreamKey);
           dbg("STREAM_UP", "got upstream stream");
           const anthropicStream = createAnthropicSSEStream(upstreamStream);
           dbg("STREAM_RES", "returning SSE response");
@@ -275,7 +272,7 @@ Bun.serve({
           });
         }
 
-        const oaiResp = await client.chatCompletions(openaiReq);
+        const oaiResp = await client.chatCompletions(openaiReq, upstreamKey);
         const anthropicResp = openAIToAnthropic(oaiResp);
         log("POST", body.model, 200, Date.now() - start);
 
@@ -304,6 +301,7 @@ Bun.serve({
 });
 
 console.error(`ocToCcGo server running on http://localhost:${config.port}`);
+console.error(`[AUTH] Upstream API key extracted from client x-api-key header`);
 if (AUTH_PREFIX) {
   console.error(`[AUTH] Server API key protection enabled`);
 }

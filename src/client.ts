@@ -19,14 +19,15 @@ export class GoAPIClient {
     this.maxRetries = opts.maxRetries ?? 1;
   }
 
-  async chatCompletions(body: OpenAIRequest): Promise<OpenAIResponse> {
+  async chatCompletions(body: OpenAIRequest, apiKeyOverride?: string): Promise<OpenAIResponse> {
+    const key = apiKeyOverride || this.apiKey;
     const res = await this.fetchWithTimeout(
       `${GO_API_BASE}/chat/completions`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${key}`,
         },
         body: JSON.stringify(body),
       },
@@ -43,15 +44,17 @@ export class GoAPIClient {
   }
 
   async chatCompletionsStream(
-    body: OpenAIRequest
+    body: OpenAIRequest,
+    apiKeyOverride?: string
   ): Promise<ReadableStream<Uint8Array>> {
+    const key = apiKeyOverride || this.apiKey;
     const res = await this.fetchWithTimeout(
       `${GO_API_BASE}/chat/completions`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${key}`,
         },
         body: JSON.stringify({ ...body, stream: true }),
       },
@@ -72,13 +75,14 @@ export class GoAPIClient {
   }
 
   /** Check if upstream API is reachable. Returns latency in ms, or throws. */
-  async healthCheck(): Promise<number> {
+  async healthCheck(apiKeyOverride?: string): Promise<number> {
+    const key = apiKeyOverride || this.apiKey;
     const start = Date.now();
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), 10_000);
     try {
       const res = await fetch(`${GO_API_BASE}/models`, {
-        headers: { Authorization: `Bearer ${this.apiKey}` },
+        headers: { Authorization: `Bearer ${key}` },
         signal: controller.signal,
       });
       if (!res.ok) throw new UpstreamError(res.status, await res.text().catch(() => "unknown"));
