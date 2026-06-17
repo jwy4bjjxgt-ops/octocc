@@ -129,6 +129,15 @@ export function openAIToAnthropic(
   const choice = oai.choices[0];
   const content: AnthropicResponse["content"] = [];
 
+  // Translate reasoning_content to thinking block (some providers return it at message level)
+  if (choice.message.reasoning_content) {
+    content.push({
+      type: "thinking",
+      thinking: choice.message.reasoning_content,
+      signature: "dummy",
+    });
+  }
+
   if (choice.message.content) {
     content.push({ type: "text", text: choice.message.content });
   }

@@ -28,22 +28,46 @@ const MODEL_MAP: Record<string, string> = {
 
 const ALLOWED_MODELS = Object.keys(MODEL_MAP);
 
-function parseArgs(): { port: number; apiKey: string } {
+interface ServerConfig {
+  port: number;
+  apiKey: string;
+  serverApiKey: string | null;
+  timeoutMs: number;
+  maxRetries: number;
+  maxBodySize: number;
+}
+
+function parseArgs(): ServerConfig {
   const args = Bun.argv.slice(2);
-  let port = 9090;
-  let apiKey = process.env.OPENCODE_GO_API_KEY ?? "";
+  const config: ServerConfig = {
+    port: parseInt(process.env.OCTT_PORT ?? "9090", 10),
+    apiKey: process.env.OPENCODE_GO_API_KEY ?? "",
+    serverApiKey: process.env.OCTT_SERVER_API_KEY ?? null,
+    timeoutMs: parseInt(process.env.OCTT_TIMEOUT_MS ?? "120000", 10),
+    maxRetries: parseInt(process.env.OCTT_MAX_RETRIES ?? "1", 10),
+    maxBodySize: parseInt(process.env.OCTT_MAX_BODY_SIZE ?? String(10 * 1024 * 1024), 10),
+  };
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--port" && args[i + 1]) {
-      port = parseInt(args[i + 1], 10);
+      config.port = parseInt(args[i + 1], 10);
       i++;
     } else if (args[i] === "--api-key" && args[i + 1]) {
-      apiKey = args[i + 1];
+      config.apiKey = args[i + 1];
+      i++;
+    } else if (args[i] === "--server-api-key" && args[i + 1]) {
+      config.serverApiKey = args[i + 1];
+      i++;
+    } else if (args[i] === "--timeout" && args[i + 1]) {
+      config.timeoutMs = parseInt(args[i + 1], 10);
+      i++;
+    } else if (args[i] === "--max-retries" && args[i + 1]) {
+      config.maxRetries = parseInt(args[i + 1], 10);
       i++;
     }
   }
 
-  return { port, apiKey };
+  return config;
 }
 
 function log(method: string, model: string, status: number, duration: number) {
@@ -74,56 +98,94 @@ function errorResponse(type: string, message: string, status: number): Response 
   });
 }
 
-const { port, apiKey } = parseArgs();
+const config = parseArgs();
 
-if (!apiKey) {
+if (!config.apiKey) {
   console.error("Error: OPENCODE_GO_API_KEY environment variable or --api-key argument is required");
   process.exit(1);
 }
 
-const client = new GoAPIClient(apiKey);
+const client = new GoAPIClient(config.apiKey, {
+  timeoutMs: config.timeoutMs,
+  maxRetries: config.maxRetries,
+});
+
+const AUTH_PREFIX = config.serverApiKey;
+
+function checkAuth(req: Request): boolean {
+  if (!AUTH_PREFIX) return true;
+  const auth = req.headers.get("authorization") ?? "";
+  // Accept "Bearer <key>" or raw key
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : auth;
+  return token === AUTH_PREFIX;
+}
+
+const CORS_PREFLIGHT = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-api-key, anthropic-version, authorization",
+};
+
+const CORS_JSON = {
+  "Access-Control-Allow-Origin": "*",
+  "Content-Type": "application/json",
+};
+
+// Simple in-memory rate limiter — per-IP counters, reset every 60s
+const rateCounters = new Map<string, { count: number; resetAt: number }>();
+const RATE_LIMIT = 60; // requests per window
+const RATE_WINDOW_MS = 60_000;
+
+function checkRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = rateCounters.get(ip);
+  if (!entry || now > entry.resetAt) {
+    rateCounters.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  entry.count++;
+  if (entry.count > RATE_LIMIT) return false;
+  return true;
+}
 
 Bun.serve({
-  port,
+  port: config.port,
+  maxRequestBodySize: config.maxBodySize,
   async fetch(req) {
     const url = new URL(req.url);
     const start = Date.now();
+    const clientIP = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+      ?? req.headers.get("x-real-ip")
+      ?? "unknown";
 
     dbg("REQ", `${req.method} ${url.pathname}${url.search}`);
 
+    // Always allow OPTIONS (CORS preflight)
     if (req.method === "OPTIONS") {
-      return new Response(null, {
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, x-api-key, anthropic-version",
-        },
-      });
+      return new Response(null, { headers: CORS_PREFLIGHT });
     }
 
-    const corsHeaders = {
-      "Access-Control-Allow-Origin": "*",
-      "Content-Type": "application/json",
-    };
-
-    try {
-      if (req.method === "GET" && url.pathname === "/health") {
-        return new Response(JSON.stringify({ status: "ok" }), { headers: corsHeaders });
+    // Health endpoints — no auth
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (url.pathname === "/health" || url.pathname === "/api/config/health" || (url.pathname === "/" && req.method === "GET")) {
+        if (req.method === "HEAD") return new Response(null, { status: 200, headers: CORS_JSON });
+        return new Response(JSON.stringify({ status: "ok" }), { headers: CORS_JSON });
       }
 
-      if (req.method === "GET" && url.pathname === "/api/config/health") {
-        return new Response(JSON.stringify({ status: "ok" }), { headers: corsHeaders });
+      if (url.pathname === "/health/deep") {
+        try {
+          const latency = await client.healthCheck();
+          return new Response(JSON.stringify({ status: "ok", upstream: { reachable: true, latency_ms: latency } }), { headers: CORS_JSON });
+        } catch (err) {
+          return new Response(
+            JSON.stringify({ status: "degraded", upstream: { reachable: false, error: err instanceof Error ? err.message : "unknown" } }),
+            { status: 503, headers: CORS_JSON }
+          );
+        }
       }
 
-      if (req.method === "HEAD" && (url.pathname === "/" || url.pathname === "/health")) {
-        return new Response(null, { status: 200, headers: corsHeaders });
-      }
-
-      if (req.method === "GET" && url.pathname === "/") {
-        return new Response(JSON.stringify({ status: "ok" }), { headers: corsHeaders });
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/models") {
+      // Model listing — no auth
+      if (url.pathname === "/v1/models") {
         return new Response(
           JSON.stringify({
             data: ALLOWED_MODELS.map((id) => ({
@@ -132,27 +194,42 @@ Bun.serve({
               created_at: "2025-01-01T00:00:00Z",
             })),
           }),
-          { headers: corsHeaders }
+          { headers: CORS_JSON }
         );
       }
 
-      if (req.method === "GET" && url.pathname.startsWith("/v1/models/")) {
+      if (url.pathname.startsWith("/v1/models/")) {
         const modelId = url.pathname.split("/v1/models/")[1];
         if (MODEL_MAP[modelId]) {
           return new Response(
             JSON.stringify({ id: modelId, display_name: modelId, created_at: "2025-01-01T00:00:00Z" }),
-            { headers: corsHeaders }
+            { headers: CORS_JSON }
           );
         }
-        return new Response(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "Model not found" } }), { status: 404, headers: corsHeaders });
+        return new Response(
+          JSON.stringify({ type: "error", error: { type: "not_found_error", message: "Model not found" } }),
+          { status: 404, headers: CORS_JSON }
+        );
       }
+    }
 
+    // Auth check for write endpoints
+    if (!checkAuth(req)) {
+      return errorResponse("authentication_error", "Invalid or missing API key", 401);
+    }
+
+    // Rate limit check for write endpoints
+    if (!checkRateLimit(clientIP)) {
+      return errorResponse("rate_limit_error", "Rate limit exceeded. Try again later.", 429);
+    }
+
+    try {
       if (req.method === "POST" && url.pathname === "/v1/messages/count_tokens") {
         try {
           const body = await req.json();
           const inputText = JSON.stringify(body.messages || []);
           const tokenEstimate = Math.ceil(inputText.length / 4);
-          return new Response(JSON.stringify({ input_tokens: tokenEstimate }), { headers: corsHeaders });
+          return new Response(JSON.stringify({ input_tokens: tokenEstimate }), { headers: CORS_JSON });
         } catch {
           return errorResponse("invalid_request_error", "Invalid body", 400);
         }
@@ -172,9 +249,9 @@ Bun.serve({
           dbg("MSG_ERR", `unknown model: ${body.model}`);
           return errorResponse("invalid_request_error", `Unknown model: ${body.model}`, 400);
         }
-        body.model = backendModel;
 
         dbg("MSG_MAP", `${body.model} -> ${backendModel}`);
+        body.model = backendModel;
 
         const openaiReq = anthropicToOpenAI(body);
         const isStreaming = body.stream === true;
@@ -190,7 +267,7 @@ Bun.serve({
 
           return new Response(anthropicStream as unknown as ReadableStream<Uint8Array>, {
             headers: {
-              ...corsHeaders,
+              ...CORS_JSON,
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-cache",
               Connection: "keep-alive",
@@ -202,7 +279,7 @@ Bun.serve({
         const anthropicResp = openAIToAnthropic(oaiResp);
         log("POST", body.model, 200, Date.now() - start);
 
-        return new Response(JSON.stringify(anthropicResp), { headers: corsHeaders });
+        return new Response(JSON.stringify(anthropicResp), { headers: CORS_JSON });
       }
 
       dbg("REQ_404", `${req.method} ${url.pathname}`);
@@ -226,4 +303,8 @@ Bun.serve({
   },
 });
 
-console.error(`ocToCcGo server running on http://localhost:${port}`);
+console.error(`ocToCcGo server running on http://localhost:${config.port}`);
+if (AUTH_PREFIX) {
+  console.error(`[AUTH] Server API key protection enabled`);
+}
+console.error(`[CFG] timeout=${config.timeoutMs}ms retries=${config.maxRetries} maxBody=${config.maxBodySize}`);

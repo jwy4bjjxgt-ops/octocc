@@ -35,7 +35,21 @@ export function createAnthropicSSEStream(
           const { value, done } = await reader.read();
           if (done) {
             sd("upstream stream done");
-            break;
+            if (thinkingContentBlockOpen) {
+              controller.enqueue(formatSSE("content_block_stop", { index: thinkIndex }));
+              thinkingContentBlockOpen = false;
+            }
+            if (textContentBlockOpen) {
+              controller.enqueue(formatSSE("content_block_stop", { index: textIndex }));
+              textContentBlockOpen = false;
+            }
+            if (toolUseContentBlockOpen) {
+              controller.enqueue(formatSSE("content_block_stop", { index: currentToolUseIndex }));
+              toolUseContentBlockOpen = false;
+            }
+            controller.enqueue(formatSSE("message_stop", {}));
+            controller.close();
+            return;
           }
 
           buffer += decoder.decode(value, { stream: true });
@@ -110,7 +124,7 @@ export function createAnthropicSSEStream(
                 controller.enqueue(
                   formatSSE("content_block_start", {
                     index: thinkIndex,
-                    content_block: { type: "thinking", thinking: "", signature: "dummy" },
+                    content_block: { type: "thinking", thinking: "", signature: "dummy" }, // upstream is not Anthropic — no real signature available
                   })
                 );
               }
@@ -223,6 +237,7 @@ export function createAnthropicSSEStream(
             },
           })
         );
+        controller.close();
       } finally {
         reader.releaseLock();
       }

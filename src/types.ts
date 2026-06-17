@@ -83,7 +83,8 @@ export interface AnthropicResponse {
 
 export type AnthropicResponseContentBlock =
   | { type: "text"; text: string }
-  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "thinking"; thinking: string; signature: string };
 
 export interface AnthropicUsage {
   input_tokens: number;
@@ -162,6 +163,7 @@ export interface OpenAIResponse {
     message: {
       role: "assistant";
       content: string | null;
+      reasoning_content?: string;
       tool_calls?: OpenAIToolCall[];
     };
     finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
