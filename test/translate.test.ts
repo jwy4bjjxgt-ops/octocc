@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { anthropicToOpenAI } from "../src/translate";
+import { anthropicToOpenAI, openAIToAnthropic } from "../src/translate";
 
 describe("anthropicToOpenAI", () => {
   it("translates a simple text message", () => {
@@ -218,5 +218,142 @@ describe("anthropicToOpenAI", () => {
         content: "Sunny, 22°C",
       },
     ]);
+  });
+});
+
+describe("openAIToAnthropic", () => {
+  it("translates simple text response", () => {
+    const result = openAIToAnthropic({
+      id: "chatcmpl-001",
+      object: "chat.completion",
+      created: 1234567890,
+      model: "deepseek-v4-pro",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "Hello, how can I help?" },
+          finish_reason: "stop",
+        },
+      ],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        total_tokens: 15,
+      },
+    });
+
+    expect(result.id).toBe("chatcmpl-001");
+    expect(result.type).toBe("message");
+    expect(result.role).toBe("assistant");
+    expect(result.model).toBe("deepseek-v4-pro");
+    expect(result.stop_reason).toBe("end_turn");
+    expect(result.stop_sequence).toBeNull();
+    expect(result.content).toEqual([
+      { type: "text", text: "Hello, how can I help?" },
+    ]);
+    expect(result.usage).toEqual({
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    });
+  });
+
+  it("translates tool_calls response", () => {
+    const result = openAIToAnthropic({
+      id: "chatcmpl-002",
+      object: "chat.completion",
+      created: 1234567890,
+      model: "deepseek-v4-pro",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "call_001",
+                type: "function",
+                function: {
+                  name: "get_weather",
+                  arguments: '{"location":"Paris"}',
+                },
+              },
+            ],
+          },
+          finish_reason: "tool_calls",
+        },
+      ],
+      usage: { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35 },
+    });
+
+    expect(result.stop_reason).toBe("tool_use");
+    expect(result.content).toEqual([
+      {
+        type: "tool_use",
+        id: "call_001",
+        name: "get_weather",
+        input: { location: "Paris" },
+      },
+    ]);
+  });
+
+  it("translates finish_reason max_tokens", () => {
+    const result = openAIToAnthropic({
+      id: "chatcmpl-003",
+      object: "chat.completion",
+      created: 1234567890,
+      model: "deepseek-v4-pro",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "truncated..." },
+          finish_reason: "length",
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    });
+    expect(result.stop_reason).toBe("max_tokens");
+  });
+
+  it("translates finish_reason content_filter", () => {
+    const result = openAIToAnthropic({
+      id: "chatcmpl-004",
+      object: "chat.completion",
+      created: 1234567890,
+      model: "deepseek-v4-pro",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "" },
+          finish_reason: "content_filter",
+        },
+      ],
+      usage: { prompt_tokens: 5, completion_tokens: 0, total_tokens: 5 },
+    });
+    expect(result.stop_reason).toBe("end_turn");
+  });
+
+  it("handles missing usage", () => {
+    const result = openAIToAnthropic({
+      id: "chatcmpl-005",
+      object: "chat.completion",
+      created: 1234567890,
+      model: "deepseek-v4-pro",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "OK" },
+          finish_reason: "stop",
+        },
+      ],
+    });
+    expect(result.usage).toEqual({
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    });
   });
 });

@@ -1,4 +1,4 @@
-import type { AnthropicRequest, OpenAIRequest } from "./types";
+import type { AnthropicRequest, AnthropicResponse, OpenAIRequest, OpenAIResponse } from "./types";
 
 export function anthropicToOpenAI(req: AnthropicRequest): OpenAIRequest {
   const openaiReq: OpenAIRequest = {
@@ -121,4 +121,55 @@ function convertAnthropicContentBlocks(
   }
 
   return [{ role, content: texts.join("") }];
+}
+
+export function openAIToAnthropic(
+  oai: OpenAIResponse
+): AnthropicResponse {
+  const choice = oai.choices[0];
+  const content: AnthropicResponse["content"] = [];
+
+  if (choice.message.content) {
+    content.push({ type: "text", text: choice.message.content });
+  }
+
+  if (choice.message.tool_calls) {
+    for (const tc of choice.message.tool_calls) {
+      let input: Record<string, unknown> = {};
+      try {
+        input = JSON.parse(tc.function.arguments);
+      } catch {
+        input = {};
+      }
+      content.push({
+        type: "tool_use",
+        id: tc.id,
+        name: tc.function.name,
+        input,
+      });
+    }
+  }
+
+  const stopReasonMap: Record<string, AnthropicResponse["stop_reason"]> = {
+    stop: "end_turn",
+    tool_calls: "tool_use",
+    length: "max_tokens",
+    content_filter: "end_turn",
+  };
+
+  return {
+    id: oai.id,
+    type: "message",
+    role: "assistant",
+    content,
+    model: oai.model,
+    stop_reason: stopReasonMap[choice.finish_reason ?? "stop"] ?? "end_turn",
+    stop_sequence: null,
+    usage: {
+      input_tokens: oai.usage?.prompt_tokens ?? 0,
+      output_tokens: oai.usage?.completion_tokens ?? 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    },
+  };
 }
