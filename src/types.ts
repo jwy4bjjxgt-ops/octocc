@@ -182,7 +182,8 @@ export interface OpenAIChunk {
     index: number;
     delta: {
       role?: string;
-      content?: string;
+      content?: string | null;
+      reasoning_content?: string;
       tool_calls?: {
         index: number;
         id?: string;

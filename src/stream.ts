@@ -1,5 +1,15 @@
 import type { OpenAIChunk } from "./types";
 
+const thinkIndex = -1;
+const textIndex = 0;
+
+function sd(evt: string) {
+  console.error(`[SSE] ${evt}`);
+}
+function sc(chunk: string) {
+  if (chunk.length < 200) console.error(`[SSE] CHUNK: ${chunk}`);
+}
+
 export function createAnthropicSSEStream(
   upstreamStream: ReadableStream<Uint8Array>
 ): ReadableStream<string> {
@@ -8,34 +18,50 @@ export function createAnthropicSSEStream(
   let messageId = "";
   let model = "";
   let sentMessageStart = false;
+  let eventCount = 0;
+  let chunkCount = 0;
   let textContentBlockOpen = false;
+  let thinkingContentBlockOpen = false;
   let toolUseContentBlockOpen = false;
   let currentToolUseIndex = -1;
 
   return new ReadableStream<string>({
     async start(controller) {
       const reader = upstreamStream.getReader();
+      sd("stream started, reading");
 
       try {
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            sd("upstream stream done");
+            break;
+          }
 
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() ?? "";
 
           for (const line of lines) {
+            if (line === "") continue;
+            chunkCount++;
+            if (chunkCount <= 3 || chunkCount % 50 === 0) {
+              sc(`${line.slice(0, 120)}${line.length > 120 ? "..." : ""}`);
+            }
             if (!line.startsWith("data: ")) continue;
 
             const dataStr = line.slice(6).trim();
             if (dataStr === "[DONE]") {
+              if (thinkingContentBlockOpen) {
+                controller.enqueue(formatSSE("content_block_stop", { index: thinkIndex }));
+                thinkingContentBlockOpen = false;
+              }
               if (textContentBlockOpen) {
-                controller.enqueue(formatSSE("content_block_stop", {}));
+                controller.enqueue(formatSSE("content_block_stop", { index: textIndex }));
                 textContentBlockOpen = false;
               }
               if (toolUseContentBlockOpen) {
-                controller.enqueue(formatSSE("content_block_stop", {}));
+                controller.enqueue(formatSSE("content_block_stop", { index: currentToolUseIndex }));
                 toolUseContentBlockOpen = false;
               }
               controller.enqueue(formatSSE("message_stop", {}));
@@ -57,6 +83,7 @@ export function createAnthropicSSEStream(
             model = chunk.model;
 
             if (!sentMessageStart) {
+              sd(`message_start event (id=${messageId})`);
               controller.enqueue(
                 formatSSE("message_start", {
                   message: {
@@ -76,19 +103,39 @@ export function createAnthropicSSEStream(
 
             const delta = choice.delta;
 
-            if (delta.content !== undefined && delta.content !== "") {
+            // Translate reasoning_content to Anthropic thinking blocks
+            if (delta.reasoning_content != null && delta.reasoning_content !== "") {
+              if (!thinkingContentBlockOpen) {
+                thinkingContentBlockOpen = true;
+                controller.enqueue(
+                  formatSSE("content_block_start", {
+                    index: thinkIndex,
+                    content_block: { type: "thinking", thinking: "", signature: "dummy" },
+                  })
+                );
+              }
+              controller.enqueue(
+                formatSSE("content_block_delta", {
+                  index: thinkIndex,
+                  delta: { type: "thinking_delta", thinking: delta.reasoning_content },
+                })
+              );
+            }
+
+            // Handle actual text content (skip null/empty)
+            if (delta.content != null && delta.content !== "") {
               if (!textContentBlockOpen) {
                 textContentBlockOpen = true;
                 controller.enqueue(
                   formatSSE("content_block_start", {
-                    index: 0,
+                    index: textIndex,
                     content_block: { type: "text", text: "" },
                   })
                 );
               }
               controller.enqueue(
                 formatSSE("content_block_delta", {
-                  index: 0,
+                  index: textIndex,
                   delta: { type: "text_delta", text: delta.content },
                 })
               );
@@ -98,7 +145,7 @@ export function createAnthropicSSEStream(
               for (const tc of delta.tool_calls) {
                 if (tc.id) {
                   if (toolUseContentBlockOpen) {
-                    controller.enqueue(formatSSE("content_block_stop", {}));
+                    controller.enqueue(formatSSE("content_block_stop", { index: currentToolUseIndex }));
                   }
                   toolUseContentBlockOpen = true;
                   currentToolUseIndex = tc.index;
@@ -132,12 +179,16 @@ export function createAnthropicSSEStream(
             }
 
             if (choice.finish_reason) {
+              if (thinkingContentBlockOpen) {
+                controller.enqueue(formatSSE("content_block_stop", { index: thinkIndex }));
+                thinkingContentBlockOpen = false;
+              }
               if (textContentBlockOpen) {
-                controller.enqueue(formatSSE("content_block_stop", {}));
+                controller.enqueue(formatSSE("content_block_stop", { index: textIndex }));
                 textContentBlockOpen = false;
               }
               if (toolUseContentBlockOpen) {
-                controller.enqueue(formatSSE("content_block_stop", {}));
+                controller.enqueue(formatSSE("content_block_stop", { index: currentToolUseIndex }));
                 toolUseContentBlockOpen = false;
               }
 
@@ -183,5 +234,5 @@ function formatSSE(
   event: string,
   data: Record<string, unknown>
 ): string {
-  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  return `event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`;
 }
