@@ -118,7 +118,7 @@ export interface OpenAIRequest {
 
 export interface OpenAIMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content?: string | OpenAIMessageContent[];
+  content?: string | OpenAIMessageContent[] | null;
   tool_calls?: OpenAIToolCall[];
   tool_call_id?: string;
   name?: string;

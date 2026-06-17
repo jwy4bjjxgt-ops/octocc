@@ -82,9 +82,9 @@ function convertAnthropicContentBlocks(
         texts.push(block.text);
         break;
       case "image":
-        texts.push(
-          `data:${block.source.media_type ?? "image/png"};base64,${block.source.data}`
-        );
+        texts.push("[image: " + (block.source.type === "base64"
+          ? `data:${block.source.media_type};base64,${block.source.data}`
+          : block.source.url) + "]");
         break;
       case "tool_use":
         toolCalls.push({
