@@ -39,7 +39,7 @@ bun ./src/server.ts
 
 ```
 
-代理默认监听 `http://127.0.0.1:9090`，无需预先配置任何 API Key。
+代理默认监听 `http://127.0.0.1:9090`。
 
 ### 3. 配置客户端
 
@@ -49,7 +49,7 @@ bun ./src/server.ts
 
 # Claude Code  参照deepseek 官方api 的配置
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9090"
-export ANTHROPIC_AUTH_TOKEN="your opencode go key"
+export ANTHROPIC_AUTH_TOKEN="<your opencode go key>"
 export ANTHROPIC_MODEL="deepseek-v4-pro[1m]"
 export ANTHROPIC_DEFAULT_OPUS_MODEL="deepseek-v4-pro[1m]"
 export ANTHROPIC_DEFAULT_SONNET_MODEL="deepseek-v4-pro[1m]"
